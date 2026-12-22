@@ -1,0 +1,99 @@
+From 08e029e1e740d34a87f946cf241531e77463e297 Mon Sep 17 00:00:00 2001
+From: "hw-2c2g[bot]" <6127468+hw-2c2g[bot]@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 17:48:08 +0800
+Subject: [PATCH] test(bridge): pin one-session-two-rows with two regression
+ tests
+
+Both fail on 35ae10f and pass with the fix:
+
+- router: two rows attached to the same agent -- a turn started on the WeCom
+  row must settle on that row, not on whichever row attached last.
+- runtime: bind() accepts a second row for the same session on a different
+  platform, and still refuses a second row on the same platform.
+---
+ plugins/dsh-wecom-bridge/test/router.test.mjs | 30 +++++++++++++++++
+ .../dsh-wecom-bridge/test/runtime.test.mjs    | 33 +++++++++++++++++++
+ 2 files changed, 63 insertions(+)
+
+diff --git a/plugins/dsh-wecom-bridge/test/router.test.mjs b/plugins/dsh-wecom-bridge/test/router.test.mjs
+index 7a4c8a3..aaef2de 100644
+--- a/plugins/dsh-wecom-bridge/test/router.test.mjs
++++ b/plugins/dsh-wecom-bridge/test/router.test.mjs
+@@ -1460,3 +1460,33 @@ test('a group inbound that omits mentionsBot is dropped instead of letting every
+   assert.equal(agent.injected.length, 0, '缺 mentionsBot 必须按「没 @ 我」处理（fail-closed）')
+   assert.equal(state.getBinding(bindingId).chatId, null, '被门禁丢掉的消息不该认领群格')
+ })
++
++test('one agent, two rows: a turn settles on the row that started it (双入口)', async () => {
++  // 一个会话同时挂着企微行与飞书行。旧实现用 `bySession`（单值表）找「这一行」，
++  // 后 attach 的行会把先来的挤掉：先来的那一轮再也收不到 `turn-stopping`，
++  // 于是永远 running、永不回复。
++  const rig = makeRig()
++  const second = rig.state.addBinding({
++    id: 'bind-feishu',
++    sessionId: SESSION,
++    platform: 'feishu',
++    appId: 'cli_abc123456789',
++    appSecret: 's3cr3t',
++  })
++  rig.router.attach(second.id, rig.agent)
++
++  feed(rig.router, rig.bindingId, { headers: { req_id: 'r1' } }, groupMessage())
++  await flush()
++  assert.equal(rig.agent.injected.length, 1)
++
++  rig.router.handleAgentEvent('agent/inbox/claimed', { agent: rig.agent, message: rig.agent.injected[0], turn: 1 })
++  rig.router.handleAgentEvent('agent/turn-stopping', { agent: rig.agent, turn: 1, signal: new AbortController().signal })
++  await flush()
++
++  assert.deepEqual(
++    rig.state.getBinding(rig.bindingId).recentMsgIds,
++    ['MSG-1'],
++    '企微行自己的一轮必须由自己收尾',
++  )
++  assert.deepEqual(rig.state.getBinding(second.id).recentMsgIds ?? [], [], '另一行不该认领这一轮')
++})
+diff --git a/plugins/dsh-wecom-bridge/test/runtime.test.mjs b/plugins/dsh-wecom-bridge/test/runtime.test.mjs
+index f0023b9..7fc1ae4 100644
+--- a/plugins/dsh-wecom-bridge/test/runtime.test.mjs
++++ b/plugins/dsh-wecom-bridge/test/runtime.test.mjs
+@@ -1191,3 +1191,36 @@ test('a late callback from a replaced connection never rewrites the new row (P1-
+     fake.dispose()
+   }
+ })
++
++test('one session may hold one row per platform, and no more (双入口)', async () => {
++  const file = tempFile()
++  const fake = fakeContext()
++  await applyWecomBridge(fake.ctx, { statePath: file })
++  try {
++    const wecom = await call(fake.routes, '/api-wecom-bridge/bind', {
++      method: 'POST',
++      body: { sessionId: 's1', platform: 'wecom', botId: 'bot1', secret: 'k' },
++    })
++    assert.equal(wecom.status, 200)
++
++    // 跨平台：同一个会话的第二行必须能挂上去，这正是「一个 agent、两处入口」。
++    const feishu = await call(fake.routes, '/api-wecom-bridge/bind', {
++      method: 'POST',
++      body: { sessionId: 's1', platform: 'feishu', appId: 'cli_abc123456789', appSecret: 'k' },
++    })
++    assert.equal(feishu.status, 200, feishu.text)
++
++    const rows = await call(fake.routes, '/api-wecom-bridge/state')
++    assert.equal(rows.body.rows.filter(row => row.sessionId === 's1').length, 2)
++
++    // 同平台仍只许一行：两条连接会抢同一批帧，出站也无从判断发哪边。
++    const again = await call(fake.routes, '/api-wecom-bridge/bind', {
++      method: 'POST',
++      body: { sessionId: 's1', platform: 'feishu', appId: 'cli_zzz12345678', appSecret: 'k' },
++    })
++    assert.equal(again.status, 409)
++    assert.match(again.body.error, /这个平台/)
++  } finally {
++    fake.dispose()
++  }
++})
+-- 
+2.47.1.windows.1
+

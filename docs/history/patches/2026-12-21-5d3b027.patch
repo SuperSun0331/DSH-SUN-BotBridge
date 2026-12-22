@@ -1,0 +1,99 @@
+From 5d3b027c6f5b4d72a1ecfd0d90c8659acab334dd Mon Sep 17 00:00:00 2001
+From: "hw-2c2g[bot]" <6127468+hw-2c2g[bot]@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 17:46:06 +0800
+Subject: [PATCH] fix(bridge): let one session host one row per platform
+
+bind() rejected a second row for the same session, and agent events reached
+bindings through bySession, a single-value map. Both assumed one row per
+session, so an agent reachable from both WeCom and Feishu could not work:
+whichever row attached last won bySession, and the other row's in-flight turn
+never saw turn-stopping -- it stayed pinned at "running" and never replied.
+
+- bind(): scope the duplicate-session check by platform, so one platform still
+  owns at most one row per session.
+- handleAgentEvent(): dispatch to every row attached to the agent and let each
+  row filter by pending msgid/turn, instead of looking up a single row.
+- findBindingBySession(): prefer the row whose turn is running, so outbound
+  tool calls land on the platform that triggered the turn.
+- boot: reset a persisted running turn to idle; its timeout timer died with the
+  previous process.
+---
+ plugins/dsh-wecom-bridge/lib/host/router.js  | 17 +++++++++++++++--
+ plugins/dsh-wecom-bridge/lib/host/runtime.js | 19 ++++++++++++++++---
+ 2 files changed, 31 insertions(+), 5 deletions(-)
+
+diff --git a/plugins/dsh-wecom-bridge/lib/host/router.js b/plugins/dsh-wecom-bridge/lib/host/router.js
+index 160f66c..b7cec21 100644
+--- a/plugins/dsh-wecom-bridge/lib/host/router.js
++++ b/plugins/dsh-wecom-bridge/lib/host/router.js
+@@ -900,8 +900,21 @@ export function createRouter({
+   function handleAgentEvent(name, payload) {
+     const agent = payload?.agent
+     if (agent === undefined || agent === null) return
+-    const bindingId = bySession.get(agent.id)
+-    if (bindingId === undefined) return
++    // 2026-12-21 本地改动（个人 agent 双入口）：一个会话可能挂多行，事件必须
++    // **逐行**派发。`bySession` 是单值表，后 attach 的行会把先来的那行挤掉——
++    // 被挤掉那行的 `pending` 永远等不到 `turn-stopping`，于是永远显示「运行中」
++    // 且永不回复（16:37 企微私聊正是这样卡住的）。
++    //
++    // 逐行派发是安全的：每行自己的 `pending` 会按 msgid / turn 过滤（见下），
++    // 不属于它的帧到不了 settle。
++    const ids = []
++    for (const [id, entry] of live) {
++      if (entry.agent !== null && entry.agent !== undefined && entry.agent.id === agent.id) ids.push(id)
++    }
++    for (const bindingId of ids) handleAgentEventFor(name, payload, bindingId)
++  }
++
++  function handleAgentEventFor(name, payload, bindingId) {
+     const entry = runtimeOf(bindingId)
+ 
+     if (name === 'agent/inbox/claimed') {
+diff --git a/plugins/dsh-wecom-bridge/lib/host/runtime.js b/plugins/dsh-wecom-bridge/lib/host/runtime.js
+index 2e09e5d..3fd7225 100644
+--- a/plugins/dsh-wecom-bridge/lib/host/runtime.js
++++ b/plugins/dsh-wecom-bridge/lib/host/runtime.js
+@@ -245,7 +245,12 @@ export async function applyWecomBridge(ctx, config = {}) {
+   function findBindingBySession(sessionId) {
+     const id = typeof sessionId === 'string' ? sessionId : ''
+     if (id === '') return undefined
+-    return state.listBindings().find(binding => binding.sessionId === id)
++    const rows = state.listBindings().filter(binding => binding.sessionId === id)
++    // 2026-12-21 本地改动（个人 agent 双入口）：一个会话可能同时挂着企微行与飞书行，
++    // 这时「这个会话的绑定」不再唯一。优先取**这一轮正在跑**的那一行：出站工具是按
++    // 会话找目标的，取错了就会把飞书里产出的文件推到企微群（串台）。
++    // 没有在跑的轮次时退回第一行——那时也没有东西要发。
++    return rows.find(binding => binding.turn === 'running') ?? rows[0]
+   }
+ 
+   /**
+@@ -587,8 +592,12 @@ export async function applyWecomBridge(ctx, config = {}) {
+     if (existing.some(binding => accountKeyOf(binding) === accountKeyOf({ platform, ...credentials }))) {
+       throw new BridgeError(409, `机器人 ${account} 已经绑过了，先解绑原来的那条`)
+     }
+-    if (existing.some(binding => binding.sessionId === sessionId)) {
+-      throw new BridgeError(409, '这个会话已经有一条绑定了')
++    // 2026-12-21 本地改动（个人 agent 双入口）：
++    // 同一个会话允许挂**不同平台**的多条入口（企微 + 飞书各一行），因为那正是
++    // 「一个 agent、两处都能找到它」。同一个平台仍然只许一行——否则同一侧会有
++    // 两条连接、两个去重环抢同一批消息，`wecom_send_file` 也无从判断发哪边。
++    if (existing.some(binding => binding.sessionId === sessionId && normalizePlatform(binding.platform) === platform)) {
++      throw new BridgeError(409, '这个会话在这个平台已经有一条绑定了')
+     }
+ 
+     const live = typeof ctx.agents?.get === 'function' ? ctx.agents.get(sessionId) : undefined
+@@ -826,6 +835,10 @@ export async function applyWecomBridge(ctx, config = {}) {
+         // 任一格有地址就算认过了（群或私聊）；两格都空才是 `awaiting_chat`，
+         // 等第一条真实帧来认领。
+         state: binding.chatId || binding.senderId ? 'active' : 'awaiting_chat',
++        // 2026-12-21 本地改动（个人 agent 双入口）：刚启动，上一进程的轮次不可能
++        // 还活着，把 `running` 归位。否则文件里残留的一行会永远显示「运行中」——
++        // 10 分钟超时计时器随进程一起没了，没有别的路径能把它改回来。
++        turn: 'idle',
+         // **这里刻意不写 `lastError: null`**（2026-12-14 复审发现）。这个进程刚起来，
+         // 内存里不可能有上一轮留下的错误，所以那一刻的 `lastError` 只可能是
+         // `ensureBot` 刚刚写的真事（凭据不全 / 平台名不对 / 适配器报的连接错误）。
+-- 
+2.47.1.windows.1
+

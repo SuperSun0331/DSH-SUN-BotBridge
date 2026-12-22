@@ -136,6 +136,12 @@ node scripts/build-client.mjs   # 修改 client/client-source.cjs 后重建 lib/
 - `client/`：面板源码；`lib/client.js` 为构建产物
 - `test/`：单元测试与脱敏夹具（平台 ID、密钥等均为合成值）
 
+## 项目历史
+
+重要变化、变更动机与原始提交记录见 [docs/history/README.md](docs/history/README.md)。
+
+- [2026-12-21 · 一个会话同时挂企微与飞书两行](docs/history/2026-12-21-one-session-two-rows.md)
+
 ## License
 
 [MIT](LICENSE) © 2026 SuperSun0331
