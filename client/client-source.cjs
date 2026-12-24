@@ -354,15 +354,15 @@ function ensureStyles() {
 }
 .wb-root *{corner-shape:round}
 .wb-root{
-  display:flex;flex-direction:column;gap:10px;padding:12px;font-size:13px;line-height:1.45;color:var(--wb-ink);
+  padding:12px;font-size:13px;line-height:1.45;color:var(--wb-ink);
   -webkit-font-smoothing:antialiased;user-select:none;container-type:inline-size;
-  /* 这一层就是滚动容器，四个声明缺一不可：max-height:100% 让内容超高时在 tab
-     pane 里出滚动条；min-height:0 让 flex 父级里的根节点能缩到内容以下；flex 让
-     它占满 pane 而不是停在内容高度；overscroll-behavior 防止滚到尽头把滚动链抛给
-     宿主。打开详情表单后底部编辑框在视口之外，必须由这里承接滚轮。 */
+  /* 根只做视口滚动，不再兼任 flex 排版容器：受 max-height 约束的 flex column
+     会把 .wb-drawer 当成可收缩子项，配合抽屉的 overflow:hidden 直接把绑定行
+     挤没。这里用普通块流，子块按自然高度排列，溢出时由根出唯一一根滚动条。 */
   flex:1 1 auto;min-height:0;max-height:100%;overflow-y:auto;overscroll-behavior:contain;
   scrollbar-width:thin;scrollbar-color:var(--wb-hair) transparent;
 }
+.wb-root > * + *{margin-top:10px}
 .wb-root *,.wb-card *{box-sizing:border-box}
 
 /* ── index card, the way into the tab from "开始" ────────────────── */
@@ -672,7 +672,7 @@ select.wb-input{cursor:pointer}
 .wb-repo-top{display:flex;align-items:center;gap:6px}
 .wb-repo-top .wb-input{flex:1 1 auto;width:auto;min-width:0}
 .wb-repo-top .wb-primary{flex:0 0 auto}
-.wb-repo-list{display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto;padding-right:2px}
+.wb-repo-list{display:flex;flex-direction:column;gap:6px}
 
 @media (prefers-reduced-motion: reduce){
   .wb-hub,.wb-node,.wb-ring,.wb-panel,.wb-card,.wb-dot,.wb-hub-dot,.wb-presence{
@@ -1826,6 +1826,15 @@ function WecomBridgeView() {
     ensureStyles()
   }, [])
 
+  // 详情在长表后面，选中行后只把它带进最近的可视范围；不强行把整页滚回顶部。
+  useEffect(() => {
+    if (sel === null) return
+    const detail = document.querySelector(".wb-root .wb-panel[data-side]")
+    if (detail && typeof detail.scrollIntoView === "function") {
+      detail.scrollIntoView({ block: "nearest" })
+    }
+  }, [sel])
+
   const rows = arrayOf(snapshot && snapshot.rows)
   const online = bridgeIsOnline(snapshot)
   const bridge = (snapshot && snapshot.bridge) || null
@@ -1879,35 +1888,52 @@ function WecomBridgeView() {
             title: "绑定",
             meta: summary,
             open: drawerOpen.bind,
-            onToggle: () => toggleDrawer("bind"),
+            onToggle: () => {
+              if (drawerOpen.bind) {
+                setSel(null)
+                setAssetFormKind(null)
+              }
+              toggleDrawer("bind")
+            },
           },
           rows.length === 0
             ? React.createElement("div", { className: "wb-empty wb-empty-sm" }, "还没有绑定")
             : React.createElement(BridgeTable, { rows, online, sel, onToggle: toggle }),
+          React.createElement(DetailPanel, {
+            key: "detail",
+            sel,
+            rows,
+            online,
+            bridge,
+            onPick: next => setSel(next),
+            onClose: () => setSel(null),
+            onMutate: () => reload(),
+            onDelete: () => {
+              setSel(null)
+              reload()
+            },
+          }),
           assetFormKind === null
             ? React.createElement(
               "div",
-              { className: "wb-actions" },
+              { key: "add", className: "wb-actions" },
               React.createElement("button", {
                 className: "wb-ghost",
                 type: "button",
                 onClick: openAssetForm,
               }, "＋ 从仓库绑定"),
             )
-            : null,
+            : React.createElement(AssetBindForm, {
+              key: "asset-form",
+              sessions,
+              assets: assetItems,
+              error: assetError,
+              kind: assetFormKind,
+              onKindChange: setAssetFormKind,
+              onCancel: () => setAssetFormKind(null),
+              onDone: () => { setAssetFormKind(null); reload() },
+            }),
         ),
-        assetFormKind !== null
-          ? React.createElement(AssetBindForm, {
-            key: "asset-form",
-            sessions,
-            assets: assetItems,
-            error: assetError,
-            kind: assetFormKind,
-            onKindChange: setAssetFormKind,
-            onCancel: () => setAssetFormKind(null),
-            onDone: () => { setAssetFormKind(null); reload() },
-          })
-          : null,
         React.createElement(
           BridgeDrawer,
           {
@@ -1919,20 +1945,6 @@ function WecomBridgeView() {
           },
           React.createElement(AssetRepoView),
         ),
-        React.createElement(DetailPanel, {
-          key: "detail",
-          sel,
-          rows,
-          online,
-          bridge,
-          onPick: next => setSel(next),
-          onClose: () => setSel(null),
-          onMutate: () => reload(),
-          onDelete: () => {
-            setSel(null)
-            reload()
-          },
-        }),
       ],
   )
 }

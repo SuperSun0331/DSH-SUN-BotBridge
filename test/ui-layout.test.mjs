@@ -74,6 +74,32 @@ function viewWithSnapshot(snapshot) {
   return { client, view }
 }
 
+/** Stateful hook stub: rerender `WecomBridgeView` after an onClick changes state. */
+function statefulView(snapshot) {
+  let cursor = 0
+  const state = [snapshot]
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat() }),
+    useState(initial) {
+      const slot = cursor
+      cursor += 1
+      if (!(slot in state)) state[slot] = typeof initial === 'function' ? initial() : initial
+      return [state[slot], next => { state[slot] = typeof next === 'function' ? next(state[slot]) : next }]
+    },
+    useEffect: () => {},
+    useMemo: fn => fn(),
+  }
+  const client = evaluateBundle(react)
+  return {
+    client,
+    state,
+    render() {
+      cursor = 0
+      return client.WecomBridgeView()
+    },
+  }
+}
+
 const snapshot = {
   bridge: { online: true, beatAt: Date.now(), uptimeMs: 60_000 },
   rows: [
@@ -146,7 +172,7 @@ test('the flat binding table bleeds to the drawer edge, restoring the original 4
   assert.ok(source.includes('.wb-drawer-body>.wb-table{margin:0 -10px}'))
 })
 
-test('the tab root is the scroll container so the detail form stays reachable', () => {
+test('the tab root is a plain scroll surface so its blocks cannot be flex-squeezed', () => {
   const source = fs.readFileSync(new URL('../client/client-source.cjs', import.meta.url), 'utf8')
   const match = /\.wb-root\{([^}]*)\}/.exec(source)
   assert.ok(match, 'missing .wb-root rule')
@@ -159,6 +185,66 @@ test('the tab root is the scroll container so the detail form stays reachable', 
     'scrollbar-width:thin',
   ]) {
     assert.ok(match[1].includes(declaration), `missing ${declaration}`)
+  }
+  assert.equal(/display\s*:\s*flex/.test(match[1]), false, 'root must not lay out children as shrinkable flex items')
+  assert.equal(source.includes('.wb-root > * + *{margin-top:10px}'), true)
+  const repo = /\.wb-repo-list\{([^}]*)\}/.exec(source)
+  assert.ok(repo, 'missing .wb-repo-list rule')
+  assert.equal(/max-height|overflow-y/.test(repo[1]), false, 'repo list must not add a second vertical scroll')
+  assert.ok(source.includes('detail.scrollIntoView({ block: "nearest" })'))
+})
+
+test('selecting a binding renders its detail inside the 绑定 drawer, and collapsing clears it', () => {
+  const { client, render } = statefulView(snapshot)
+  let view = render()
+  let table = null
+  walk(view, node => { if (node.type === client.BridgeTable) table = node })
+  assert.ok(table, 'initial view must contain the binding table')
+  table.props.onToggle({ side: 'bot', rowId: 'f1' })
+
+  view = render()
+  let drawers = view.children.filter(node => node && node.type === client.BridgeDrawer)
+  assert.deepEqual(drawers.map(node => node.props.title), ['绑定', '仓库'])
+  let bind = drawers[0]
+  let detail = bind.children.find(node => node && node.type === client.DetailPanel)
+  assert.ok(detail, 'detail panel must be a child of the binding drawer')
+  assert.equal(detail.props.sel.side, 'bot')
+  assert.equal(detail.props.sel.rowId, 'f1')
+  assert.equal(drawers[1].children.some(node => node && node.type === client.DetailPanel), false)
+
+  // 收起绑定会清空选中；再展开时详情不悬空。
+  bind.props.onToggle()
+  view = render()
+  drawers = view.children.filter(node => node && node.type === client.BridgeDrawer)
+  assert.equal(drawers[0].props.open, false)
+  drawers[0].props.onToggle()
+  view = render()
+  drawers = view.children.filter(node => node && node.type === client.BridgeDrawer)
+  const reopened = drawers[0].children.find(node => node && node.type === client.DetailPanel)
+  assert.equal(reopened.props.sel, null)
+})
+
+test('the asset bind form opens inside the 绑定 drawer, not between the two drawers', async () => {
+  const { client, render } = statefulView(snapshot)
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async url => ({
+    ok: true,
+    json: async () => String(url).includes('/sessions')
+      ? { sessions: [{ id: 's-f', title: '飞书会话' }] }
+      : { assets: [{ id: 'a1', kind: 'feishu', platform: 'feishu', name: '备用飞书机器人', bound: null }] },
+  })
+  try {
+    let view = render()
+    const add = collect(view, node => node.type === 'button' && textsOf(node).join(' ').includes('从仓库绑定'))[0]
+    assert.ok(add, 'missing add button')
+    await add.props.onClick()
+    view = render()
+    const drawers = view.children.filter(node => node && node.type === client.BridgeDrawer)
+    assert.deepEqual(drawers.map(node => node.props.title), ['绑定', '仓库'])
+    assert.equal(drawers[0].children.some(node => node && node.type === client.AssetBindForm), true)
+    assert.equal(drawers[1].children.some(node => node && node.type === client.AssetBindForm), false)
+  } finally {
+    globalThis.fetch = originalFetch
   }
 })
 
