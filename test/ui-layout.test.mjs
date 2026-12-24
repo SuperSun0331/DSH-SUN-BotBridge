@@ -146,6 +146,22 @@ test('the flat binding table bleeds to the drawer edge, restoring the original 4
   assert.ok(source.includes('.wb-drawer-body>.wb-table{margin:0 -10px}'))
 })
 
+test('the tab root is the scroll container so the detail form stays reachable', () => {
+  const source = fs.readFileSync(new URL('../client/client-source.cjs', import.meta.url), 'utf8')
+  const match = /\.wb-root\{([^}]*)\}/.exec(source)
+  assert.ok(match, 'missing .wb-root rule')
+  for (const declaration of [
+    'flex:1 1 auto',
+    'min-height:0',
+    'max-height:100%',
+    'overflow-y:auto',
+    'overscroll-behavior:contain',
+    'scrollbar-width:thin',
+  ]) {
+    assert.ok(match[1].includes(declaration), `missing ${declaration}`)
+  }
+})
+
 test('BridgeDrawer renders its children only when open and exposes a toggle', () => {
   const client = staleClient()
   let toggled = 0
