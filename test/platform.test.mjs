@@ -32,8 +32,10 @@ import {
 } from '../lib/host/platform/index.js'
 import { createWecomConnection } from '../lib/host/platform/wecom.js'
   import {
+    FEISHU_DOWNLOAD_MAX_BYTES,
     FEISHU_FILE_MAX_BYTES,
     FEISHU_IMAGE_MAX_BYTES,
+    FEISHU_RANGE_CHUNK_BYTES,
     FEISHU_REPLY_MAX_BYTES,
     createFeishuConnection,
   } from '../lib/host/platform/feishu.js'
@@ -116,6 +118,10 @@ function fakeFeishuSdk() {
     fileUploads: [],
     /** 消息资源下载的调用记录（`im.messageResource.get`）。 */
     resources: [],
+    /** 同上，但连第二个参数（options.headers 的 Range）也留下。 */
+    resourceRequests: [],
+    /** 可选：完全接管 messageResource.get 的响应（Range 测试用）。 */
+    resourceHandler: null,
     /** 让上传抛错。 */
     uploadFailWith: null,
     /** 让上传像真 SDK 业务失败那样返回 null。 */
@@ -181,9 +187,11 @@ function fakeFeishuSdk() {
           },
         },
         messageResource: {
-          get: async (args) => {
+          get: async (args, options) => {
             state.resources.push(args)
+            state.resourceRequests.push({ args, options })
             if (state.resourceFailWith !== null) throw state.resourceFailWith
+            if (typeof state.resourceHandler === 'function') return state.resourceHandler(args, options)
             const source = state.resourceStream === null
               ? (state.resourceChunks ?? [Buffer.from('feishu-resource-bytes')])
               : state.resourceStream()
@@ -1655,6 +1663,98 @@ test('feishu send() truncates against its own reply budget, not ingest\'s defaul
     )
   })
 
+  test('feishu downloadFile merges 16 MiB Range chunks under the 200 MB ceiling', async () => {
+    assert.equal(FEISHU_DOWNLOAD_MAX_BYTES, 200 * 1024 * 1024)
+    const { sdk, state } = fakeFeishuSdk()
+    const connection = createFeishuConnection({
+      credentials: { appId: APP_ID, appSecret: APP_SECRET },
+      log: quietLog,
+      sdk,
+    })
+    await connection.start()
+    const body = Buffer.alloc(FEISHU_RANGE_CHUNK_BYTES + 12345)
+    for (let index = 0; index < body.length; index += 4096) body[index] = (index / 4096) % 251
+    body[body.length - 1] = 0xAB
+    state.resourceHandler = (_args, options) => {
+      const raw = String(options?.headers?.Range ?? '')
+      const match = /^bytes=(\d+)-(\d+)$/.exec(raw)
+      assert.ok(match, `Range header expected, got ${raw}`)
+      const start = Number(match[1])
+      const end = Math.min(Number(match[2]), body.length - 1)
+      const part = body.subarray(start, end + 1)
+      return {
+        headers: { 'content-range': `bytes ${start}-${end}/${body.length}` },
+        getReadableStream: () => Readable.from([part]),
+      }
+    }
+    try {
+      const got = await connection.downloadFile(makeFeishuResourceRef('om_range', 'file_range', 'file'))
+      assert.equal(got.buffer.length, body.length)
+      assert.equal(got.buffer.equals(body), true)
+      assert.equal(state.resourceRequests.length, 2)
+      assert.equal(state.resourceRequests.every(request => request.args.params.type === 'file'), true)
+      assert.equal(state.resourceRequests[0].options.headers.Range, `bytes=0-${FEISHU_RANGE_CHUNK_BYTES - 1}`)
+      assert.equal(state.resourceRequests[1].options.headers.Range, `bytes=${FEISHU_RANGE_CHUNK_BYTES}-${body.length - 1}`)
+    } finally {
+      connection.stop()
+    }
+  })
+
+  test('feishu downloadFile rejects a Range total over 200 MB before reading the stream', async () => {
+    const { sdk, state } = fakeFeishuSdk()
+    const connection = createFeishuConnection({
+      credentials: { appId: APP_ID, appSecret: APP_SECRET },
+      log: quietLog,
+      sdk,
+    })
+    await connection.start()
+    const stream = new Readable({ read() { throw new Error('stream must not be read') } })
+    state.resourceHandler = () => ({
+      headers: { 'content-range': `bytes 0-${FEISHU_RANGE_CHUNK_BYTES - 1}/${FEISHU_DOWNLOAD_MAX_BYTES + 1}` },
+      getReadableStream: () => stream,
+    })
+    try {
+      await assert.rejects(
+        connection.downloadFile(makeFeishuResourceRef('om_over', 'file_over', 'file')),
+        /文件超过 200MB，没有收下/,
+      )
+      assert.equal(stream.destroyed, true)
+      assert.equal(state.resourceRequests[0].args.params.type, 'file')
+    } finally {
+      connection.stop()
+    }
+  })
+
+  test('feishu downloadFile never mistakes a later chunk without Content-Range for the whole file', async () => {
+    const { sdk, state } = fakeFeishuSdk()
+    const connection = createFeishuConnection({
+      credentials: { appId: APP_ID, appSecret: APP_SECRET },
+      log: quietLog,
+      sdk,
+    })
+    await connection.start()
+    let calls = 0
+    state.resourceHandler = () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          headers: { 'content-range': `bytes 0-15/${FEISHU_DOWNLOAD_MAX_BYTES}` },
+          getReadableStream: () => Readable.from([Buffer.alloc(16, 1)]),
+        }
+      }
+      return { headers: {}, getReadableStream: () => Readable.from([Buffer.alloc(8, 2)]) }
+    }
+    try {
+      await assert.rejects(
+        connection.downloadFile(makeFeishuResourceRef('om_missing_range', 'file_range_missing', 'file')),
+        /后续 Range 分片缺少 Content-Range/,
+      )
+      assert.equal(state.resourceRequests.length, 2)
+    } finally {
+      connection.stop()
+    }
+  })
+
   test('feishu downloadFile stops reading and destroys the stream once maxBytes is exceeded', async () => {
     const { sdk, state } = fakeFeishuSdk()
     const connection = createFeishuConnection({
@@ -2383,6 +2483,7 @@ test('a hung send lands on the row as a red line, not as silence (P0-2 + AC-3)',
       rig.sdkState.emit(groupVideoEvent())
       await new Promise(resolve => setTimeout(resolve, 30))
       assert.equal(rig.sdkState.resources.length, 1)
+      assert.equal(rig.sdkState.resourceRequests[0].options.headers.Range, `bytes=0-${FEISHU_RANGE_CHUNK_BYTES - 1}`)
       assert.deepEqual(rig.sdkState.resources[0], {
         params: { type: 'file' },
         path: { message_id: 'om_video_0001', file_key: 'file_v3_video_02f0' },

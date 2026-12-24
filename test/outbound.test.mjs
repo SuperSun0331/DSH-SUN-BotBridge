@@ -103,9 +103,8 @@ test('a name decides the media type, and only three image families are images', 
   assert.equal(mediaKindFor(42), 'file')
 })
 
-test('the outbound cap is the SDK shard budget, not the inbound 25MB', () => {
+test('the outbound cap stays the SDK shard budget (48 MiB)', () => {
   assert.equal(MAX_OUTBOUND_BYTES, 48 * 1024 * 1024)
-  assert.ok(MAX_OUTBOUND_BYTES > 25 * 1024 * 1024)
 })
 
 // ── 路径边界 ──────────────────────────────────────────────────────

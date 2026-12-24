@@ -167,13 +167,14 @@ test('two different messages with the same filename do not overwrite each other'
   assert.deepEqual(fs.readdirSync(dirOf(root)).sort(), ['photo-2.png', 'photo.png'])
 })
 
-test('a file over 25MB is refused instead of written', async () => {
+test('a file over 200MB is refused instead of written', async () => {
+  assert.equal(MAX_ATTACHMENT_BYTES, 200 * 1024 * 1024)
   const root = workspace()
-  const store = storeWith(async () => ({ buffer: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1), filename: 'big.bin' }))
+  const store = storeWith(async () => ({ buffer: Buffer.allocUnsafe(MAX_ATTACHMENT_BYTES + 1), filename: 'big.bin' }))
 
   const result = await store.save({ bindingId: 'b1', msgid: 'MSG-BIG', workspace: root, attachment: { kind: 'file', url: 'u' }, index: 0 })
   assert.equal(result.ok, false)
-  assert.match(result.reason, /25MB/)
+  assert.match(result.reason, /200MB/)
   assert.equal(fs.existsSync(dirOf(root)), false, '超限不落盘，连目录都不建')
 })
 
