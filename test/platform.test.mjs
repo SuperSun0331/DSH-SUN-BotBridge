@@ -363,6 +363,31 @@ function groupFileEvent(overrides = {}) {
   }
 }
 
+/** 群里的视频：飞书 `message_type: 'media'`，`file_key` 是视频本体，`image_key` 只是封面。 */
+function groupVideoEvent(overrides = {}) {
+  const base = groupMentionEvent()
+  return {
+    ...base,
+    event: {
+      ...base.event,
+      message: {
+        message_id: 'om_video_0001',
+        chat_id: CHAT_ID,
+        chat_type: 'group',
+        message_type: 'media',
+        content: JSON.stringify({
+          file_key: 'file_v3_video_02f0',
+          image_key: 'img_v3_cover_02f0',
+          file_name: '演示视频.mp4',
+          duration: 2000,
+        }),
+        mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot_0001' }, name: '值班机器人' }],
+        ...overrides,
+      },
+    },
+  }
+}
+
 /** 群里的闲聊：没有 @ 任何人。 */
 function groupChitChatEvent() {
   const base = groupMentionEvent()
@@ -868,6 +893,24 @@ test('the README teaches the same @ rule as the code: open_id match, never menti
     })
   })
 
+  test('a feishu video (message_type media) becomes a video attachment downloaded by its file_key', () => {
+    const inbound = normalizeFeishuInbound(groupVideoEvent().event, asBot)
+    assert.equal(inbound.msgtype, 'media')
+    assert.equal(inbound.text, '')
+    assert.equal(inbound.unsupported, false)
+    assert.equal(inbound.attachments.length, 1)
+    assert.equal(inbound.attachments[0].kind, 'video')
+    assert.equal(inbound.attachments[0].name, '演示视频.mp4')
+    assert.deepEqual(parseFeishuResourceRef(inbound.attachments[0].url), {
+      messageId: 'om_video_0001',
+      fileKey: 'file_v3_video_02f0',
+      kind: 'file',
+    })
+    assert.equal(inbound.msgid, 'om_video_0001')
+    assert.equal(inbound.chatId, CHAT_ID)
+    assert.equal(inbound.mentionsBot, true)
+  })
+
   test('other non-text / malformed attachment samples stay routable but unsupported', () => {
     const broken = normalizeFeishuInbound({
       message: {
@@ -894,6 +937,19 @@ test('the README teaches the same @ rule as the code: open_id match, never menti
     }, asBot)
     assert.equal(post.unsupported, true)
     assert.deepEqual(post.attachments, [])
+
+    const brokenVideo = normalizeFeishuInbound({
+      message: {
+        message_id: 'om_broken_video',
+        chat_id: CHAT_ID,
+        chat_type: 'p2p',
+        message_type: 'media',
+        content: JSON.stringify({ image_key: 'img_v3_only_cover' }),
+      },
+    }, asBot)
+    assert.equal(brokenVideo.unsupported, true)
+    assert.deepEqual(brokenVideo.attachments, [])
+
     assert.equal(parseFeishuResourceRef('https://example.invalid/x'), null)
     assert.equal(parseFeishuResourceRef('feishu-resource:bad'), null)
   })
@@ -2170,7 +2226,7 @@ test('a feishu group message without a mention never reaches the session, and is
 
     assert.equal(rig.agent.injected.length, 0, 'post 还不处理：不产生轮次')
     assert.equal(rig.sdkState.created.length, 1, '但必须回一句，不许静默丢')
-    assert.match(JSON.parse(rig.sdkState.created[0].data.content).text, /目前支持文本、图片和文件消息/)
+    assert.match(JSON.parse(rig.sdkState.created[0].data.content).text, /目前支持文本、图片、文件和视频消息/)
     rig.connection.stop()
   })
 
@@ -2312,6 +2368,30 @@ test('a hung send lands on the row as a red line, not as silence (P0-2 + AC-3)',
       assert.equal(fs.readFileSync(savedPath, 'utf8'), '%PDF-1.4 feishu file')
       assert.equal(rig.agent.injected.length, 1)
         assert.match(rig.agent.injected[0].content[0].text, /\[附件已保存：attachments[\\/]报告\.pdf\]/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+      rig.connection.stop()
+    }
+  })
+
+  test('a feishu video is downloaded by file_key as a file resource and saved with its file_name', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-in-video-'))
+    const rig = await makeFeishuRig({ workspaceDir: dir })
+    const video = Buffer.from('fake feishu mp4 bytes')
+    rig.sdkState.resourceChunks = [video]
+    try {
+      rig.sdkState.emit(groupVideoEvent())
+      await new Promise(resolve => setTimeout(resolve, 30))
+      assert.equal(rig.sdkState.resources.length, 1)
+      assert.deepEqual(rig.sdkState.resources[0], {
+        params: { type: 'file' },
+        path: { message_id: 'om_video_0001', file_key: 'file_v3_video_02f0' },
+      })
+      const savedPath = path.join(dir, 'attachments', '演示视频.mp4')
+      assert.equal(fs.existsSync(savedPath), true)
+      assert.equal(fs.readFileSync(savedPath).equals(video), true)
+      assert.equal(rig.agent.injected.length, 1)
+      assert.match(rig.agent.injected[0].content[0].text, /\[附件已保存：attachments[\\/]演示视频\.mp4\]/)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
       rig.connection.stop()

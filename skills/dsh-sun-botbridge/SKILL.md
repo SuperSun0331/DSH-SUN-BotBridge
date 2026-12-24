@@ -33,6 +33,7 @@ description: DeepSeek Harness 机器人桥（BotBridge）使用引导：给会�
 - 新邮件会作为普通用户消息注入绑定会话：带「主题 / 发件人 / 正文 / 附件已保存路径」。
   **直接正常回答就会原样 SMTP 发回给发件人**（`Re: <主题>`、带 In-Reply-To）；不需要另调工具，非最终 ACK 不会变成第二封信。
 - 入站附件落在会话工作区的 `attachments/`（注入文本给相对路径）；出站文件用 `wecom_send_file`。
+- 飞书视频消息是 `message_type: media`：用 `file_key` 下载视频本体（`image_key` 只是封面，不下载），落盘后按附件交给会话；富文本 post 里的视频仍不支持。
 - 每个邮箱 `dailySendLimit`（默认 100 封/天）硬限，计数在 `$DSH_HOME/sun-botbridge/mail-usage.json`；超了报「今日发信额度已用完」。
 - 资产/绑定的脱敏视图只有 `hasPassword` / `hasSecret`，不会出现 password / secret / appSecret。
 
