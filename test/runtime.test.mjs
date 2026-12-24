@@ -18,6 +18,7 @@ import test from 'node:test'
 
 import { applyWecomBridge } from '../lib/host/runtime.js'
 import { unknownPlatformText } from '../lib/host/platform/index.js'
+import { createAssetStore } from '../lib/host/assets.js'
 
 function tempFile() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wecom-bridge-boot-'))
@@ -25,7 +26,7 @@ function tempFile() {
 }
 
 /** A Context with only the services the bridge actually touches. */
-function fakeContext() {
+function fakeContext(extraServices = {}) {
   const routes = new Map()
   const routeSpecs = new Map()
   const disposers = []
@@ -108,7 +109,7 @@ function fakeContext() {
       reflect: {
         get: name => (name === 'sessionTitle'
           ? { get: session => ({ title: session?.header?.title }) }
-          : undefined),
+          : extraServices[name]),
       },
     },
   }
@@ -303,7 +304,7 @@ test('learning the group id is written to disk through the probe seam', async ()
   }
 })
 
-test('the mutating routes require a matching Origin', async () => {
+test('mutating routes allow a missing Origin (DSH Desktop strips it) but reject a cross-site Origin', async () => {
   const file = tempFile()
   const fake = fakeContext()
   await applyWecomBridge(fake.ctx, { statePath: file })
@@ -311,9 +312,18 @@ test('the mutating routes require a matching Origin', async () => {
     const noOrigin = await call(fake.routes, '/api-wecom-bridge/bind', {
       method: 'POST',
       origin: null,
-      body: { sessionId: 's1', botId: 'bot1', secret: 'k' },
+      body: {},
     })
-    assert.equal(noOrigin.status, 403)
+    // It passed the CSRF fence and reached the handler's own validation.
+    assert.equal(noOrigin.status, 400)
+    assert.match(noOrigin.body.error, /请选择要绑定的会话/)
+
+    const sameOrigin = await call(fake.routes, '/api-wecom-bridge/settings', {
+      method: 'POST',
+      body: { defaultPrompt: '同源默认提示词' },
+    })
+    assert.equal(sameOrigin.status, 200)
+    assert.equal(sameOrigin.body.defaultPrompt, '同源默认提示词')
 
     const crossSite = await call(fake.routes, '/api-wecom-bridge/bind', {
       method: 'POST',
@@ -339,7 +349,7 @@ test('bind, duplicate refusal, unbind and the empty table that sticks', async ()
       body: { sessionId: 'nope', botId: 'bot1', secret: 'k' },
     })
     assert.equal(missing.status, 409)
-    assert.match(missing.body.error, /没在运行/)
+    assert.match(missing.body.error, /这个会话打不开/)
 
     const created = await call(fake.routes, '/api-wecom-bridge/bind', {
       method: 'POST',
@@ -380,6 +390,38 @@ test('bind, duplicate refusal, unbind and the empty table that sticks', async ()
     assert.equal(removed.status, 200)
     await sleep(350)
     assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).bindings.length, 0)
+  } finally {
+    fake.dispose()
+  }
+})
+
+test('the session list comes from sessionQuery — not only live agents — and mirrors the sidebar visibility', async () => {
+  const records = [
+    { header: { id: 'cold-1', createdAt: 10, cwd: 'C:/repo' }, live: false, persisted: true },
+    { header: { id: 's1', createdAt: 20 }, live: true, persisted: true },
+    { header: { id: 'sub-1', createdAt: 30, cwd: 'C:/repo', origin: 'subagent' }, live: false, persisted: true },
+    { header: { id: 'side-1', createdAt: 40, cwd: 'C:/repo', origin: 'side' }, live: false, persisted: true },
+    { header: { id: 'archived-1', createdAt: 50, cwd: 'C:/repo' }, live: false, persisted: true },
+    { header: { id: 'no-cwd-1', createdAt: 60 }, live: false, persisted: true },
+  ]
+  const fake = fakeContext({
+    sessionQuery: { listSessions: async () => records },
+    sessionProjections: {
+      getProjectionsFromCache: header => (header.id === 'cold-1' ? { values: { title: '旧会话' } } : undefined),
+    },
+    workspaceRegistry: {
+      archivedSessionIds: ['archived-1'],
+      list: () => [{ sessionIds: ['cold-1', 's1', 'sub-1', 'side-1', 'archived-1'] }],
+    },
+  })
+  await applyWecomBridge(fake.ctx, { statePath: tempFile() })
+  try {
+    const response = await call(fake.routes, '/api-wecom-bridge/sessions')
+    assert.equal(response.status, 200)
+    assert.deepEqual(response.body.sessions, [
+      { id: 'cold-1', title: '旧会话', workspace: 'C:/repo' },
+      { id: 's1', title: '桥测-A', workspace: null },
+    ])
   } finally {
     fake.dispose()
   }
@@ -1289,6 +1331,98 @@ test('one session may hold one row per platform, and no more (双入口)', async
     })
     assert.equal(again.status, 409)
     assert.match(again.body.error, /这个平台/)
+  } finally {
+    fake.dispose()
+  }
+})
+
+test('asset repository: list, bind by asset, exclusive occupancy and multiple assets per session', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wecom-bridge-assets-'))
+  const assetsPath = path.join(dir, 'assets.json')
+  const store = createAssetStore({ file: assetsPath })
+  store.add({ id: 'asset-mail-1', kind: 'mail', name: 'demo mailbox', email: 'demo@example.test', password: 'pw', imapHost: 'imap.example.test', smtpHost: 'smtp.example.test', dailySendLimit: 100 })
+  store.add({ id: 'asset-wecom-1', kind: 'bot', platform: 'wecom', name: 'demo bot', botId: 'bot-x', secret: 'sx' })
+  store.add({ id: 'asset-wecom-2', kind: 'bot', platform: 'wecom', name: 'demo bot 2', botId: 'bot-y', secret: 'sy' })
+
+  const fake = fakeContext()
+  const platformFactory = () => ({
+    platform: 'wecom',
+    getStatus() { return 'online' },
+    start() { return Promise.resolve() },
+    stop() {},
+    send: async () => ({ via: 'reply' }),
+  })
+  await applyWecomBridge(fake.ctx, { statePath: tempFile(), assetsPath, platformFactory })
+  try {
+    const listed = await call(fake.routes, '/api-wecom-bridge/assets')
+    assert.equal(listed.status, 200)
+    assert.equal(listed.body.assets.length, 3)
+    assert.equal(JSON.stringify(listed.body).includes('pw'), false)
+    assert.equal(listed.body.assets.find(a => a.id === 'asset-mail-1').email, 'demo@example.test')
+
+    const one = await call(fake.routes, '/api-wecom-bridge/bind', {
+      method: 'POST', body: { assetId: 'asset-mail-1', sessionId: 's1' },
+    })
+    assert.equal(one.status, 200, JSON.stringify(one.body))
+
+    const two = await call(fake.routes, '/api-wecom-bridge/bind', {
+      method: 'POST', body: { assetId: 'asset-mail-1', sessionId: 's2' },
+    })
+    assert.equal(two.status, 409)
+    assert.match(two.body.error, /已经绑定/)
+
+    const three = await call(fake.routes, '/api-wecom-bridge/bind', {
+      method: 'POST', body: { assetId: 'asset-wecom-1', sessionId: 's1' },
+    })
+    const four = await call(fake.routes, '/api-wecom-bridge/bind', {
+      method: 'POST', body: { assetId: 'asset-wecom-2', sessionId: 's1' },
+    })
+    assert.equal(three.status, 200)
+    assert.equal(four.status, 200)
+    const state = await call(fake.routes, '/api-wecom-bridge/state')
+    assert.equal(state.body.rows.filter(r => r.sessionId === 's1').length, 3)
+    assert.equal(fake.routes.has('/api-wecom-bridge/overview'), false, '综合运维已删除')
+  } finally {
+    fake.dispose()
+  }
+})
+
+test('binding a cold session resumes it first (the picker lists every visible session)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wecom-bridge-assets-'))
+  const assetsPath = path.join(dir, 'assets.json')
+  const store = createAssetStore({ file: assetsPath })
+  store.add({ id: 'asset-cold', kind: 'bot', platform: 'wecom', name: 'cold bot', botId: 'bot-cold', secret: 'sc' })
+
+  const fake = fakeContext()
+  let resumed = null
+  fake.ctx.agents.resume = async payload => {
+    resumed = payload
+    const agent = {
+      id: payload.resumeSessionId,
+      session: { header: { title: '冷会话' } },
+      injected: [],
+      followup() {},
+    }
+    fake.live[payload.resumeSessionId] = agent
+    return { agent }
+  }
+  const platformFactory = () => ({
+    platform: 'wecom',
+    getStatus() { return 'online' },
+    start() { return Promise.resolve() },
+    stop() {},
+  })
+  await applyWecomBridge(fake.ctx, { statePath: tempFile(), assetsPath, platformFactory })
+  try {
+    const bound = await call(fake.routes, '/api-wecom-bridge/bind', {
+      method: 'POST', body: { assetId: 'asset-cold', sessionId: 'cold-session' },
+    })
+    assert.equal(bound.status, 200, bound.text)
+    assert.deepEqual(resumed, { resumeSessionId: 'cold-session' })
+    const state = await call(fake.routes, '/api-wecom-bridge/state')
+    assert.equal(state.body.rows.length, 1)
+    assert.equal(state.body.rows[0].sessionId, 'cold-session')
+    assert.equal(state.body.rows[0].sessionTitle, '冷会话')
   } finally {
     fake.dispose()
   }

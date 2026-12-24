@@ -435,17 +435,19 @@ test('the official event fixture carries a millisecond create_time, not a placeh
 
 // ── 契约：注册表 + 工厂（design §7 第 1 行） ─────────────────────
 
-test('the platform vocabulary has one default and two members', () => {
-  assert.deepEqual([...PLATFORMS], ['wecom', 'feishu'])
+  test('the platform vocabulary has one default and three members', () => {
+    assert.deepEqual([...PLATFORMS], ['wecom', 'feishu', 'mail'])
   assert.equal(DEFAULT_PLATFORM, 'wecom')
   // 缺省、空串、大小写、空白都是同一个平台：手打的东西不该变成一行红字。
   assert.equal(normalizePlatform(undefined), 'wecom')
   assert.equal(normalizePlatform(''), 'wecom')
   assert.equal(normalizePlatform('  FeiShu '), 'feishu')
-  assert.equal(isKnownPlatform('feishu'), true)
+    assert.equal(isKnownPlatform('feishu'), true)
+    assert.equal(isKnownPlatform('mail'), true)
   assert.equal(isKnownPlatform('telegram'), false)
-  assert.equal(platformLabel('wecom'), '企业微信')
-  assert.equal(platformLabel('feishu'), '飞书')
+    assert.equal(platformLabel('wecom'), '企业微信')
+    assert.equal(platformLabel('feishu'), '飞书')
+    assert.equal(platformLabel('mail'), '邮件')
   // 未知平台原样返回：面板要能显示人到底填了什么，不能换成「未知」。
   assert.equal(platformLabel('telegram'), 'telegram')
 })
@@ -1381,8 +1383,13 @@ test('the connect hint text lives in one place and is reused by the warning log'
   assert.equal(source.split(hint).length - 1, 1, '提示文案只该在 CONNECT_HINT 常量里出现一次')
 })
 
-test('the API spike flushes stdout and reports missing exports through the exit code', () => {
-  const source = fs.readFileSync(new URL('../spike/feishu-api.mjs', import.meta.url), 'utf8')
+test('the API spike flushes stdout and reports missing exports through the exit code', t => {
+  const spike = new URL('../spike/feishu-api.mjs', import.meta.url)
+  if (!fs.existsSync(spike)) {
+    t.skip('spike/ is excluded from the open-source snapshot')
+    return
+  }
+  const source = fs.readFileSync(spike, 'utf8')
   assert.equal(/process\.exit\s*\(/.test(source), false, '不许 process.exit()：管道下 stdout 可能被截断')
   assert.match(source, /process\.exitCode\s*=/, '退出码要反映检查结果')
 
@@ -1393,7 +1400,7 @@ test('the API spike flushes stdout and reports missing exports through the exit 
     const pkg = path.join(dir, 'node_modules', '@larksuiteoapi', 'node-sdk')
     fs.mkdirSync(pkg, { recursive: true })
     fs.writeFileSync(path.join(pkg, 'index.js'), 'module.exports = {}\n')
-    fs.copyFileSync(new URL('../spike/feishu-api.mjs', import.meta.url), path.join(dir, 'spike.mjs'))
+    fs.copyFileSync(spike, path.join(dir, 'spike.mjs'))
     const result = spawnSync(process.execPath, ['spike.mjs'], { cwd: dir, encoding: 'utf8' })
     assert.equal(result.status, 1, `缺导出必须以非 0 退出: ${result.stdout}${result.stderr}`)
     assert.match(result.stdout, /exports:/, 'stdout 的诊断输出必须完整')

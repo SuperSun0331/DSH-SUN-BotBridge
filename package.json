@@ -1,7 +1,7 @@
 {
   "name": "dsh-sun-botbridge",
   "version": "0.1.0",
-  "description": "BotBridge (机器人桥) for DeepSeek Harness: bind your own sessions to WeCom and Feishu bots — messages, replies, and file attachments.",
+  "description": "BotBridge (机器人桥) for DeepSeek Harness: bind your own sessions to WeCom and Feishu bots or mailboxes — messages, replies, attachments and a connector asset repository.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -21,17 +21,19 @@
     },
     "./client": {
       "default": "./lib/client.js"
-    }
+    },
+    "./skills/*": "./skills/*"
   },
   "files": [
     "lib",
+    "skills",
     "cordis.patch.yml",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "node scripts/build-client.mjs",
-    "check": "node --check lib/index.js && node --check lib/client.js",
+    "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/host/skills.js",
     "test": "node --test test/*.test.mjs"
   },
   "dsh": {
@@ -51,7 +53,10 @@
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.77.0",
-    "@wecom/aibot-node-sdk": "^1.0.7"
+    "@wecom/aibot-node-sdk": "^1.0.7",
+    "imapflow": "^2.15.1",
+    "mailparser": "^3.15.9",
+    "nodemailer": "^11.1.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.0.2",

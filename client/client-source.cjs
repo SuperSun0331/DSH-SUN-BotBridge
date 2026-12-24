@@ -42,7 +42,7 @@ const { useEffect, useMemo, useState } = React
 const BRIDGE_TAB_ID = "sun-botbridge"
 const BRIDGE_TAB_KIND = "sun-botbridge"
 const BRIDGE_TAB_TITLE = "机器人桥"
-const BRIDGE_TAB_DESCRIPTION = "会话 ⇄ 企业微信 / 飞书 绑定与状态"
+const BRIDGE_TAB_DESCRIPTION = "会话 ⇄ 企微机器人 / 飞书机器人 / 邮箱"
 
 /** Where the panel reads its state. Must match `lib/host/api.js`. */
 const STATE_PATH = "/api-wecom-bridge/state"
@@ -50,6 +50,8 @@ const SESSIONS_PATH = "/api-wecom-bridge/sessions"
 const BIND_PATH = "/api-wecom-bridge/bind"
 const UNBIND_PATH = "/api-wecom-bridge/unbind"
 const UPDATE_PATH = "/api-wecom-bridge/update"
+const ASSETS_PATH = "/api-wecom-bridge/assets"
+const ASSETS_IMPORT_PATH = "/api-wecom-bridge/assets/import"
 
 /** Panel poll period. The host heartbeat is 1s; 3s is plenty for a dashboard. */
 const POLL_MS = 3000
@@ -148,7 +150,7 @@ function tailChatId(id) {
 /* 原型链为 null：`platform` 是宿主原样保留的字符串（未知值也不吞掉），
    `constructor` / `toString` 这类值在普通对象上会查到继承函数，面板就会把
    一个函数当文本渲染。无原型表让「查不到就用原值」这条兜底真的成立。 */
-const PLATFORM_TEXT = Object.assign(Object.create(null), { wecom: "企业微信", feishu: "飞书" })
+const PLATFORM_TEXT = Object.assign(Object.create(null), { wecom: "企业微信", feishu: "飞书", mail: "邮箱" })
 
 /**
  * 平台的中文名：表里有就用表里的，未知值**原样**显示（宿主也是这么做的：把用户
@@ -175,7 +177,7 @@ function platformOf(row) {
   const label = textOf(row && row.platformLabel, "").trim()
   if (label !== "") {
     const lower = label.toLowerCase()
-    for (const key of PLATFORM_OPTIONS) {
+  for (const key of Object.keys(PLATFORM_TEXT)) {
       if (lower === key || label === PLATFORM_TEXT[key]) return key
     }
     return lower
@@ -225,6 +227,7 @@ function chatFallbackText(row) {
  * （与 AC-7 同一条口径：面板只显示尾号）。
  */
 function shortAccountOf(row) {
+  if (platformOf(row) === "mail") return textOf(row && row.email, "邮箱")
   if (!isFeishuRow(row)) return shortBotId(row && row.botId)
   const tail = textOf(row && row.appIdTail, "")
   return tail === "" ? platformText(row) : `${platformText(row)} …${tail}`
@@ -276,6 +279,9 @@ function lostText(row) {
 
 /** 副行：机器人的活状态 + 两格地址（+ 会话丢失）。 */
 function botSubText(row) {
+  if (platformOf(row) === "mail") {
+    return `${BOT_TEXT[row.botState] || textOf(row.botState, "未知")} · ${textOf(row.email, "邮箱")}`
+  }
   return `${BOT_TEXT[row.botState] || textOf(row.botState, "未知")} · ${addressText(row)}${lostText(row)}`
 }
 
@@ -639,6 +645,29 @@ select.wb-input{cursor:pointer}
   .wb-node-name{font-size:12px}
 }
 
+/* ── drawers: one tab, three collapsible blocks ───────────────────── */
+.wb-drawer{border:1px solid var(--wb-hair);border-radius:18px;overflow:hidden;
+  background:linear-gradient(180deg,color-mix(in srgb,CanvasText 5%,Canvas),color-mix(in srgb,CanvasText 2%,Canvas));
+  transition:border-color .25s var(--wb-ease),background .25s var(--wb-ease)}
+.wb-drawer[data-open="true"]{border-color:color-mix(in srgb,CanvasText 18%,transparent)}
+.wb-drawer-head{display:flex;align-items:center;gap:8px;width:100%;margin:0;padding:10px 12px;border:0;
+  background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.wb-drawer-head:hover{background:color-mix(in srgb,CanvasText 5%,transparent)}
+.wb-drawer-head:focus-visible{outline:2px solid color-mix(in srgb,${COLORS.waiting} 55%,transparent);outline-offset:-2px}
+.wb-drawer-caret{flex:0 0 auto;width:12px;text-align:center;font-size:10px;line-height:1;color:var(--wb-dim)}
+.wb-drawer-title{font-size:12.5px;font-weight:600;letter-spacing:.02em}
+.wb-drawer-meta{margin-left:auto;min-width:0;font-size:10px;font-weight:400;color:var(--wb-dim);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.wb-drawer-body{display:flex;flex-direction:column;gap:9px;padding:0 10px 10px;border-top:1px solid var(--wb-hair-soft)}
+/* 绑定表横向出血到抽屉边框（原版是 496px 满宽；这里只抵消 body 的 10px 侧留白） */
+.wb-drawer-body>.wb-table{margin:0 -10px}
+.wb-empty-sm{padding:10px;border-radius:12px;font-size:11px}
+.wb-repo{display:flex;flex-direction:column;gap:8px;padding-top:8px}
+.wb-repo-top{display:flex;align-items:center;gap:6px}
+.wb-repo-top .wb-input{flex:1 1 auto;width:auto;min-width:0}
+.wb-repo-top .wb-primary{flex:0 0 auto}
+.wb-repo-list{display:flex;flex-direction:column;gap:6px;max-height:320px;overflow-y:auto;padding-right:2px}
+
 @media (prefers-reduced-motion: reduce){
   .wb-hub,.wb-node,.wb-ring,.wb-panel,.wb-card,.wb-dot,.wb-hub-dot,.wb-presence{
     transition:none!important;animation:none!important}
@@ -963,6 +992,7 @@ function BindingEditor({ row, onMutate, onDelete }) {
   /* 这一行接的是哪家：`binding.platform` 缺省 = wecom（老 state.json），所以老行
      照旧走企微那一套，一个字都不变。 */
   const feishu = isFeishuRow(row)
+  const mail = platformOf(row) === "mail"
 
   // Follow the row when the panel is reused for another binding, but never
   // overwrite what the user is typing on the 3s refresh of the same row.
@@ -984,7 +1014,7 @@ function BindingEditor({ row, onMutate, onDelete }) {
       const body = { id: String(row.id), prompt }
       if (feishu) {
         if (appSecret.trim() !== "") body.appSecret = appSecret.trim()
-      } else if (secret.trim() !== "") body.secret = secret.trim()
+      } else if (!mail && secret.trim() !== "") body.secret = secret.trim()
       // An empty string is a real instruction to the host (clear the name and
       // resume learning), so it is only ever sent because someone touched it.
       if (nameTouched) body.displayName = name.trim()
@@ -1067,7 +1097,7 @@ function BindingEditor({ row, onMutate, onDelete }) {
     React.createElement(
       "label",
       { className: "wb-field" },
-      React.createElement("span", { className: "wb-field-k" }, "提示词"),
+      React.createElement("span", { className: "wb-field-k" }, "机器人提示词"),
       React.createElement("textarea", {
         className: "wb-area",
         rows: 3,
@@ -1103,28 +1133,30 @@ function BindingEditor({ row, onMutate, onDelete }) {
         ),
       )
       : null,
-    React.createElement(
-      "label",
-      { className: "wb-field" },
-      React.createElement("span", { className: "wb-field-k" }, feishu ? "应用密钥" : "密钥"),
-      feishu
-        ? React.createElement("input", {
-          className: "wb-input",
-          type: "password",
-          value: appSecret,
-          spellCheck: false,
-          placeholder: "换密钥：填新的，不改就留空",
-          onChange: event => setAppSecret(event.target.value),
-        })
-        : React.createElement("input", {
-          className: "wb-input",
-          type: "password",
-          value: secret,
-          spellCheck: false,
-          placeholder: "不改就留空",
-          onChange: event => setSecret(event.target.value),
-        }),
-    ),
+    mail
+      ? null
+      : React.createElement(
+        "label",
+        { className: "wb-field" },
+        React.createElement("span", { className: "wb-field-k" }, feishu ? "应用密钥" : "密钥"),
+        feishu
+          ? React.createElement("input", {
+            className: "wb-input",
+            type: "password",
+            value: appSecret,
+            spellCheck: false,
+            placeholder: "换密钥：填新的，不改就留空",
+            onChange: event => setAppSecret(event.target.value),
+          })
+          : React.createElement("input", {
+            className: "wb-input",
+            type: "password",
+            value: secret,
+            spellCheck: false,
+            placeholder: "不改就留空",
+            onChange: event => setSecret(event.target.value),
+          }),
+      ),
     error === null ? null : React.createElement("div", { className: "wb-alert" }, error),
     React.createElement(
       "div",
@@ -1347,7 +1379,7 @@ function BindForm({ sessions, error: loadError, onCancel, onDone }) {
     React.createElement(
       "label",
       { className: "wb-field" },
-      React.createElement("span", { className: "wb-field-k" }, "提示词"),
+      React.createElement("span", { className: "wb-field-k" }, "机器人提示词"),
       React.createElement("textarea", {
         className: "wb-area",
         rows: 2,
@@ -1437,7 +1469,7 @@ function DetailPanel({ sel, rows, online, bridge, onPick, onClose, onMutate, onD
         ["最后活跃", timeAgo(row.lastActiveAt) || "—"],
       ],
     }))
-  } else if (row && side === "bot") {
+  } else if (row && side === "bot" && platformOf(row) !== "mail") {
     body.push(React.createElement(FactGrid, {
       key: "facts",
       facts: [
@@ -1471,6 +1503,23 @@ function DetailPanel({ sel, rows, online, bridge, onPick, onClose, onMutate, onD
         "还没认领：在目标群里 @ 一次这个机器人，它会记住这个群；之后在群里 @ 过它的人里，第一个私聊它的会占住私聊格，之后只认那一个人。",
       ))
     }
+    body.push(React.createElement(BindingEditor, {
+      key: "edit",
+      row,
+      onMutate,
+      onDelete,
+    }))
+  } else if (row && side === "bot") {
+    body.push(React.createElement(FactGrid, {
+      key: "facts",
+      facts: [
+        ["名字", textOf(row.displayName, "还没起名")],
+        ["平台", "邮箱"],
+        ["邮箱", textOf(row.email, "—")],
+        ["状态", BOT_TEXT[row.botState] || textOf(row.botState, "未知")],
+        ["最后活跃", timeAgo(row.lastActiveAt) || "—"],
+      ],
+    }))
     body.push(React.createElement(BindingEditor, {
       key: "edit",
       row,
@@ -1538,45 +1587,166 @@ function DetailPanel({ sel, rows, online, bridge, onPick, onClose, onMutate, onD
   )
 }
 
+const BINDING_KINDS = [
+  { key: "wecom", title: "企微机器人绑定" },
+  { key: "feishu", title: "飞书机器人绑定" },
+  { key: "mail", title: "邮箱绑定" },
+]
+
+/** 资产与绑定行都按这三种绑定类型归类；未知平台沿用宿主的企微缺省。 */
+function bindingKindOf(item) {
+  if (item && item.kind === "mail") return "mail"
+  const platform = platformOf(item)
+  return platform === "mail" ? "mail" : (platform === "feishu" ? "feishu" : "wecom")
+}
+
 /**
- * The pane body.
- *
- * Three columns of shapes and no header band over them: one slab per binding on
- * the left (a session), one slab per binding on the right (a bot), and a single
- * slab down the middle that runs the table's whole height (the bridge). The
- * column names live in the tab title and the foot, never inside a shape.
+ * 从「仓库」里选一个资产绑定到会话：先选绑定类型，资产下拉只剩这一类的空闲资产。
  */
-function WecomBridgeView() {
-  const { snapshot, error, reload } = useSnapshot(true)
-  const [sel, setSel] = useState(null)
-  // `null` means "not opened yet"; the form needs the host's live session list,
-  // which is fetched on open so the dropdown can never be staler than the click.
-  const [sessions, setSessions] = useState(null)
-  const [formOpen, setFormOpen] = useState(false)
-  const [sessionError, setSessionError] = useState(null)
+function AssetBindForm({ sessions, assets, error: loadError, onCancel, onDone, kind = "", onKindChange }) {
+  const ready = Array.isArray(sessions) && Array.isArray(assets)
+  const [sessionId, setSessionId] = useState("")
+  const [assetId, setAssetId] = useState("")
+  const [prompt, setPrompt] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const chosen = kind !== ""
+  const free = chosen
+    ? arrayOf(assets).filter(asset => (asset.bound === null || asset.bound === undefined) && bindingKindOf(asset) === kind)
+    : []
+  const blocked = !ready || !chosen || sessionId === "" || assetId === "" || free.length === 0
+  const chooseKind = value => {
+    setAssetId("")
+    if (typeof onKindChange === "function") onKindChange(value)
+  }
+  const submit = async () => {
+    setBusy(true); setError(null)
+    try {
+      await postJson(BIND_PATH, { assetId, sessionId, prompt })
+      onDone()
+    } catch (caught) {
+      setError(String((caught && caught.message) || caught)); setBusy(false)
+    }
+  }
+  return React.createElement(
+    "div", { className: "wb-panel wb-form" },
+    React.createElement("div", { className: "wb-panel-h" },
+      React.createElement("span", null, "从仓库绑定"),
+      React.createElement("span", { className: "wb-panel-note" }, "选绑定类型 → 选会话 → 选资产 → 绑定生效"),
+      React.createElement("button", { className: "wb-panel-x", type: "button", "aria-label": "收起", onClick: onCancel }, "×")),
+    ready === false
+      ? React.createElement("div", { className: "wb-note" }, loadError === null ? "正在读取仓库…" : `读取仓库失败：${loadError}`)
+      : React.createElement(
+        "label", { className: "wb-field" },
+        React.createElement("span", { className: "wb-field-k" }, "绑定类型"),
+        React.createElement("select", { className: "wb-input", value: kind, "data-bind-kind": kind, onChange: event => chooseKind(event.target.value) },
+          [React.createElement("option", { key: "", value: "", disabled: true }, "选择绑定类型…"),
+            ...BINDING_KINDS.map(item => React.createElement("option", { key: item.key, value: item.key }, item.title))])),
+    ready === false
+      ? null
+      : React.createElement(
+        "label", { className: "wb-field" },
+        React.createElement("span", { className: "wb-field-k" }, "会话"),
+        React.createElement("select", { className: "wb-input", value: sessionId, onChange: event => setSessionId(event.target.value) },
+          [React.createElement("option", { key: "", value: "", disabled: true }, "选择会话…"),
+            ...sessions.map(item => React.createElement("option", { key: String(item.id), value: String(item.id) },
+              `${textOf(item.title, "未命名会话")} · ${shortSessionId(item.id)}`))])),
+    ready === false
+      ? null
+      : React.createElement(
+        "label", { className: "wb-field" },
+        React.createElement("span", { className: "wb-field-k" }, "资产"),
+        React.createElement("select", { className: "wb-input", value: assetId, disabled: !chosen, onChange: event => setAssetId(event.target.value) },
+          [React.createElement("option", { key: "", value: "", disabled: true },
+            !chosen ? "先选择绑定类型" : (free.length === 0 ? "这个类型没有空闲资产" : "选择资产…")),
+            ...free.map(asset => React.createElement("option", { key: String(asset.id), value: String(asset.id) },
+              `${asset.name}${asset.seedStatus ? ` · ${asset.seedStatus}` : ""}`))])),
+    React.createElement(
+      "label", { className: "wb-field" },
+      React.createElement("span", { className: "wb-field-k" }, "机器人提示词"),
+      React.createElement("textarea", { className: "wb-area", rows: 2, value: prompt, spellCheck: false,
+        placeholder: "留空就用全局默认", onChange: event => setPrompt(event.target.value) })),
+    error === null ? null : React.createElement("div", { className: "wb-alert" }, error),
+    React.createElement("div", { className: "wb-actions" },
+      React.createElement("span", { className: "wb-note" }, "一个资产同一时间只能绑定一个会话；换绑先解绑"),
+      React.createElement("span", { className: "wb-spacer" }),
+      React.createElement("button", { className: "wb-ghost", type: "button", onClick: onCancel }, "取消"),
+      React.createElement("button", { className: "wb-primary", type: "button", disabled: busy || blocked, onClick: submit }, busy ? "保存中…" : "绑定")))
+}
 
+function AssetRepoView() {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(null)
+  const [dir, setDir] = useState("")
+  const [busy, setBusy] = useState(false)
+  useEffect(() => { ensureStyles() }, [])
   useEffect(() => {
-    ensureStyles()
+    let alive = true
+    const load = async () => {
+      try {
+        const response = await fetch(ASSETS_PATH, { credentials: "same-origin", headers: { accept: "application/json" } })
+        if (!response.ok) return
+        const body = await response.json()
+        if (alive) { setData(body); setError(null) }
+      } catch (caught) { if (alive) setError(String((caught && caught.message) || caught)) }
+    }
+    load(); const timer = setInterval(load, POLL_MS)
+    return () => { alive = false; clearInterval(timer) }
   }, [])
+  const summary = (data && data.summary) || { total: 0, bot: 0, mail: 0 }
+  const assets = arrayOf(data && data.assets)
+  const importCsv = async () => {
+    setBusy(true); setError(null)
+    try { await postJson(ASSETS_IMPORT_PATH, { dir: dir.trim() }); setDir("") } catch (caught) { setError(String((caught && caught.message) || caught)) }
+    setBusy(false)
+  }
+  return React.createElement("div", { className: "wb-repo" },
+    error === null ? null : React.createElement("div", { className: "wb-err" }, error),
+    React.createElement("div", { className: "wb-repo-top" },
+      React.createElement("input", { className: "wb-input", value: dir, placeholder: "交接 CSV 目录（一次性导入）", onChange: event => setDir(event.target.value) }),
+      React.createElement("button", { className: "wb-primary", type: "button", disabled: busy || dir.trim() === "", onClick: importCsv }, busy ? "导入中…" : "导入 CSV")),
+    React.createElement("div", { className: "wb-note" }, `${summary.total} 个资产 · bot ${summary.bot} · mail ${summary.mail} · 凭据只存在宿主本地，面板只显示公开身份与状态`),
+    React.createElement("div", { className: "wb-repo-list" },
+      ...assets.map(asset => React.createElement("div", { key: String(asset.id), className: "wb-panel" },
+        React.createElement("div", { className: "wb-panel-h" },
+          React.createElement("span", null, `${asset.kind === "mail" ? "邮箱" : "机器人"} · ${asset.name}`),
+          React.createElement("span", { className: "wb-panel-note" }, `${asset.seedStatus || "—"}${asset.role ? ` · ${asset.role}` : ""}`)),
+        React.createElement("div", { className: "wb-note" }, [asset.email, asset.platform, asset.note].filter(Boolean).join(" · ")),
+        asset.bound === null || asset.bound === undefined ? null : React.createElement("div", { className: "wb-note" }, `已绑定：${asset.bound.sessionTitle || asset.bound.sessionId} · ${asset.bound.botState}`)))))
+}
 
-  const rows = arrayOf(snapshot && snapshot.rows)
-  const online = bridgeIsOnline(snapshot)
-  const bridge = (snapshot && snapshot.bridge) || null
+/**
+ * One collapsible block inside the 机器人桥 tab.
+ *
+ * The whole tab is one scroll surface: 绑定 (always the primary work), then
+ * 仓库 collapsed behind its own drawer. The warehouse's bound line already
+ * answers the old overview question — which session holds each asset.
+ */
+function BridgeDrawer({ title, meta, open, onToggle, children }) {
+  return React.createElement(
+    "section",
+    { className: "wb-drawer", "data-open": open ? "true" : "false" },
+    React.createElement(
+      "button",
+      {
+        className: "wb-drawer-head",
+        type: "button",
+        "aria-expanded": open ? "true" : "false",
+        onClick: onToggle,
+      },
+      React.createElement("span", { className: "wb-drawer-caret", "aria-hidden": "true" }, open ? "▾" : "▸"),
+      React.createElement("span", { className: "wb-drawer-title" }, title),
+      meta === null || meta === undefined ? null : React.createElement("span", { className: "wb-drawer-meta" }, meta),
+    ),
+    open ? React.createElement("div", { className: "wb-drawer-body" }, children) : null,
+  )
+}
+
+/** The one bridge table: same three-column island language for every binding. */
+function BridgeTable({ rows, online, sel, onToggle }) {
   const botOnline = rows.filter(row => row.botState === "online").length
   const waiting = rows.filter(row => row.bindingState === "awaiting_chat").length
   const queue = rows.reduce((sum, row) => sum + (Number(row.queueDepth) || 0), 0)
-
-  const summary = useMemo(() => {
-    if (rows.length === 0) return "还没有绑定"
-    const base = `${rows.length} 组 · ${botOnline} 在线`
-    return waiting > 0 ? `${base} · ${waiting} 待认领` : base
-  }, [rows.length, botOnline, waiting])
-
-  // The pillar reports the bridge, so its word has to agree with its colour:
-  // a red island that says 已连通 is the one thing this view must never do.
-  // Same ladder as bridgeTone(): an error outranks an offline bot, an offline
-  // bot outranks a queue — "排队 12" on a bridge whose bots are all gone would
-  // be the wrong headline, however true the number is.
   const failed = rows.filter(row => String(row.sessionState) === "error").length
   const offline = rows.filter(row => row.botState !== "online").length
   const stateText = !online
@@ -1588,28 +1758,104 @@ function WecomBridgeView() {
         : queue > 0
           ? `排队 ${queue}`
           : "已连通"
-  const tone = bridgeTone(rows, online)
+  const summary = waiting > 0 ? `${rows.length} 组 · ${botOnline} 在线 · ${waiting} 待认领` : `${rows.length} 组 · ${botOnline} 在线`
+  return React.createElement(
+    "div",
+    { className: "wb-table" },
+    React.createElement(BridgePillar, {
+      online,
+      tone: bridgeTone(rows, online),
+      stateText,
+      meta: summary,
+      active: sel !== null && sel.side === "bridge",
+      span: rows.length,
+      onPress: () => onToggle({ side: "bridge", rowId: null }),
+    }),
+    rows.flatMap((row, index) => {
+      const key = String(row.id || index)
+      const gridRow = index + 1
+      return [
+        React.createElement(Shore, {
+          key: `${key}-s`,
+          side: "session",
+          row,
+          gridRow,
+          gridColumn: 1,
+          active: sel !== null && sel.side === "session" && sel.rowId === key,
+          onPress: () => onToggle({ side: "session", rowId: key }),
+        }),
+        React.createElement(Shore, {
+          key: `${key}-b`,
+          side: "bot",
+          row,
+          gridRow,
+          gridColumn: 3,
+          active: sel !== null && sel.side === "bot" && sel.rowId === key,
+          onPress: () => onToggle({ side: "bot", rowId: key }),
+        }),
+      ]
+    }),
+  )
+}
+
+/**
+ * The pane body.
+ *
+ * One tab, two collapsible blocks: 绑定 (one flat table — new bindings pick a
+ * 绑定类型 first so the asset list only shows that class) and 仓库 (assets,
+ * including which session currently holds each one). There is no manual
+ * credential form: all new bindings come from the warehouse.
+ */
+function WecomBridgeView() {
+  const { snapshot, error, reload } = useSnapshot(true)
+  const [sel, setSel] = useState(null)
+  const [drawerOpen, setDrawerOpen] = useState({ bind: true, repo: false })
+  // `null` = no form; "" = 从仓库绑定 open before a 绑定类型 is picked; else the chosen type.
+  const [assetFormKind, setAssetFormKind] = useState(null)
+  const [assetItems, setAssetItems] = useState(null)
+  const [assetError, setAssetError] = useState(null)
+  const [sessions, setSessions] = useState(null)
+
+  useEffect(() => {
+    ensureStyles()
+  }, [])
+
+  const rows = arrayOf(snapshot && snapshot.rows)
+  const online = bridgeIsOnline(snapshot)
+  const bridge = (snapshot && snapshot.bridge) || null
+  const botOnline = rows.filter(row => row.botState === "online").length
+  const waiting = rows.filter(row => row.bindingState === "awaiting_chat").length
+  const summary = rows.length === 0
+    ? "还没有绑定"
+    : `${rows.length} 条 · ${botOnline} 在线${waiting > 0 ? ` · ${waiting} 待认领` : ""}`
 
   const toggle = next => {
     setSel(current => (current && current.side === next.side && current.rowId === next.rowId ? null : next))
   }
 
-  const openForm = async () => {
-    setFormOpen(true)
-    setSessions(null)
-    setSessionError(null)
-    try {
-      const response = await fetch(SESSIONS_PATH, { credentials: "same-origin", headers: { accept: "application/json" } })
-      if (!response.ok) throw new Error(`sessions HTTP ${response.status}`)
-      const body = await response.json()
-      setSessions(arrayOf(body && body.sessions))
-    } catch (caught) {
-      setSessionError(String((caught && caught.message) || caught))
-      setSessions([])
-    }
+  const toggleDrawer = key => {
+    setDrawerOpen(current => ({ ...current, [key]: !current[key] }))
   }
 
-  const closeForm = () => setFormOpen(false)
+  const openAssetForm = async () => {
+    setAssetFormKind("")
+    setSessions(null)
+    setAssetItems(null)
+    setAssetError(null)
+    try {
+      const [sessionsResponse, assetsResponse] = await Promise.all([
+        fetch(SESSIONS_PATH, { credentials: "same-origin", headers: { accept: "application/json" } }),
+        fetch(ASSETS_PATH, { credentials: "same-origin", headers: { accept: "application/json" } }),
+      ])
+      if (!sessionsResponse.ok) throw new Error(`sessions HTTP ${sessionsResponse.status}`)
+      if (!assetsResponse.ok) throw new Error(`assets HTTP ${assetsResponse.status}`)
+      setSessions(arrayOf((await sessionsResponse.json()).sessions))
+      setAssetItems(arrayOf((await assetsResponse.json()).assets))
+    } catch (caught) {
+      setAssetError(String((caught && caught.message) || caught))
+      setAssetItems([])
+    }
+  }
 
   return React.createElement(
     "div",
@@ -1619,118 +1865,69 @@ function WecomBridgeView() {
       : null,
     snapshot === null && error === null
       ? React.createElement("div", { className: "wb-empty" }, "正在读取桥接状态…")
-      : rows.length === 0
-        ? React.createElement(
-          "div",
-          { className: "wb-empty" },
-          React.createElement("strong", null, "还没有绑定"),
-          React.createElement("span", null, "把一个会话接到一个机器人上：群里 @ 它、或私聊它，都流进那条会话。"),
-          React.createElement("button", {
-            className: "wb-primary",
-            type: "button",
-            onClick: openForm,
-          }, "＋ 新增绑定"),
-        )
-        : React.createElement(
-          "div",
-          { className: "wb-table" },
-          React.createElement(BridgePillar, {
-            online,
-            tone,
-            stateText,
+      : [
+        React.createElement(
+          BridgeDrawer,
+          {
+            key: "bind",
+            title: "绑定",
             meta: summary,
-            active: sel !== null && sel.side === "bridge",
-            span: rows.length,
-            onPress: () => toggle({ side: "bridge", rowId: null }),
-          }),
-          rows.flatMap((row, index) => {
-            const key = String(row.id || index)
-            const gridRow = index + 1
-            return [
-              React.createElement(Shore, {
-                key: `${key}-s`,
-                side: "session",
-                row,
-                gridRow,
-                gridColumn: 1,
-                active: sel !== null && sel.side === "session" && sel.rowId === key,
-                onPress: () => toggle({ side: "session", rowId: key }),
-              }),
-              React.createElement(Shore, {
-                key: `${key}-b`,
-                side: "bot",
-                row,
-                gridRow,
-                gridColumn: 3,
-                active: sel !== null && sel.side === "bot" && sel.rowId === key,
-                onPress: () => toggle({ side: "bot", rowId: key }),
-              }),
-            ]
-          }),
+            open: drawerOpen.bind,
+            onToggle: () => toggleDrawer("bind"),
+          },
+          rows.length === 0
+            ? React.createElement("div", { className: "wb-empty wb-empty-sm" }, "还没有绑定")
+            : React.createElement(BridgeTable, { rows, online, sel, onToggle: toggle }),
+          assetFormKind === null
+            ? React.createElement(
+              "div",
+              { className: "wb-actions" },
+              React.createElement("button", {
+                className: "wb-ghost",
+                type: "button",
+                onClick: openAssetForm,
+              }, "＋ 从仓库绑定"),
+            )
+            : null,
         ),
-    formOpen
-      ? React.createElement(BindForm, {
-        sessions,
-        error: sessionError,
-        onCancel: closeForm,
-        onDone: () => {
-          setFormOpen(false)
-          reload()
-        },
-      })
-      : null,
-    React.createElement(DetailPanel, {
-      sel,
-      rows,
-      online,
-      bridge,
-      onPick: next => setSel(next),
-      onClose: () => setSel(null),
-      onMutate: () => reload(),
-      onDelete: () => {
-        setSel(null)
-        reload()
-      },
-    }),
-    React.createElement(
-      "div",
-      { className: "wb-foot" },
-      rows.length === 0
-        ? null
-        : [
-          // the one column-level entry left: the header buttons used to be the
-          // way into a whole column, and the names moved out of the shapes, so
-          // the counts in the foot take that job over
-          React.createElement("button", {
-            key: "sessions",
-            className: "wb-foot-go",
-            type: "button",
-            "data-active": sel !== null && sel.side === "session" && !sel.rowId ? "true" : "false",
-            onClick: () => toggle({ side: "session", rowId: null }),
-          }, `会话 ${rows.length}`),
-          React.createElement("span", { key: "sep", className: "wb-foot-sep" }, "·"),
-          React.createElement("button", {
-            key: "bots",
-            className: "wb-foot-go",
-            type: "button",
-            "data-active": sel !== null && sel.side === "bot" && !sel.rowId ? "true" : "false",
-            onClick: () => toggle({ side: "bot", rowId: null }),
-          }, `机器人 ${rows.length}`),
-          React.createElement("span", { key: "hint", className: "wb-foot-hint" }, "· 点桥看连通 · 3 秒同步"),
-          React.createElement("span", { key: "sep2", className: "wb-foot-sep" }, "·"),
-        ],
-      // The add entry lives in the foot rather than over the table: the table is
-      // the bridge's own picture, and a toolbar above it would be one more band
-      // the columns have to be read past.
-      formOpen
-        ? null
-        : React.createElement("button", {
-          key: "add",
-          className: "wb-foot-go wb-foot-add",
-          type: "button",
-          onClick: openForm,
-        }, "＋ 新增绑定"),
-    ),
+        assetFormKind !== null
+          ? React.createElement(AssetBindForm, {
+            key: "asset-form",
+            sessions,
+            assets: assetItems,
+            error: assetError,
+            kind: assetFormKind,
+            onKindChange: setAssetFormKind,
+            onCancel: () => setAssetFormKind(null),
+            onDone: () => { setAssetFormKind(null); reload() },
+          })
+          : null,
+        React.createElement(
+          BridgeDrawer,
+          {
+            key: "repo",
+            title: "仓库",
+            meta: "连接器资产",
+            open: drawerOpen.repo,
+            onToggle: () => toggleDrawer("repo"),
+          },
+          React.createElement(AssetRepoView),
+        ),
+        React.createElement(DetailPanel, {
+          key: "detail",
+          sel,
+          rows,
+          online,
+          bridge,
+          onPick: next => setSel(next),
+          onClose: () => setSel(null),
+          onMutate: () => reload(),
+          onDelete: () => {
+            setSel(null)
+            reload()
+          },
+        }),
+      ],
   )
 }
 
@@ -1903,7 +2100,12 @@ module.exports = {
   WecomBridgeView,
   WecomBridgeTabTitle,
   WecomBridgeGuideCard,
+  registerWecomBridgeView,
   bridgeIsOnline,
+  BridgeDrawer,
+  BINDING_KINDS,
+  BridgeTable,
+  bindingKindOf,
   // Exported for the bundle-level tests only: the host uses `name`/`inject`/
   // `apply`, but the row and its editor are the two pieces whose text is a
   // product decision (name + tail, 学到/手填), so they are testable without a
@@ -1913,6 +2115,8 @@ module.exports = {
   // 新增绑定的表单同理：平台切换、按平台只发对应的那两把凭据，是这一版新增的
   // 产品决定（AC-6），没有浏览器也要能钉住。
   BindForm,
+  AssetBindForm,
+  AssetRepoView,
   // 详情面板的**标题**是同一类产品决定：飞书行的 `botId` 是空串，标题的兜底
   // 要是照抄 `shortBotId(row.botId)` 就会渲染出一个空标题。它不导出就测不到
   // （评审 2026-12-14 的变异实验：把兜底改回 `shortBotId` 后 281 条全绿）。
