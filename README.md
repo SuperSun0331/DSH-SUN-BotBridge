@@ -90,6 +90,10 @@ profile 的 `cordis.patch.yml` 示例：
 
 **绑定在面板里维护**。绑定保存在 `$DSH_HOME/wecom-bridge/state.json`（目录 `0700`、文件 `0600`）；连接器资产（含凭据）保存在 `$DSH_HOME/sun-botbridge/assets.json`（`0600`）。这两个文件都**不要提交、不要截图或分享**。只有当 `state.json` 不存在时，插件才会用 `config.bindings` 播种；文件存在时一切以文件为准。`state.json` 只保存跨重启的事实（会话、机器人、凭据、群 / 私聊地址、成员名单、提示词、显示名与去重表）；运行中的连接状态不落盘。
 
+### 会话生命周期
+
+桥启动或绑定时只为冷会话通过 `ctx.root.agents.resume()` 恢复 Agent：生命周期归宿主根 context，不归桥插件。插件热重载 / 卸载不会 dispose 这些 Agent，因此 Web GUI 等其它客户端正在跑的回合不会被打断；重新加载后的桥用 `ctx.agents.get()` 复用同一个 live Agent。被桥唤醒的 Agent 会驻留到宿主进程退出时由宿主回收，这是防止插件重载误杀跨客户端会话的取舍。注意：若恰逢插件重载的是**桥自己注入并已开始**的那一轮，回合会继续执行到结束，但旧实例的 pending 与回复通道随插件卸载消失，这一轮不会回 IM / n8n；新实例只重新 attach 已 live 的 Agent。
+
 ## 连接器资产仓库
 
 - **仓库**存 `$DSH_HOME/sun-botbridge/assets.json`（0600），资产分 `bot`（wecom / feishu）与 `mail`。凭据只存在宿主本地，面板只读公开身份与状态。

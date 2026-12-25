@@ -49,10 +49,16 @@ function fakeContext(extraServices = {}) {
       },
     },
   }
+  const rootAgents = {
+    resume: async () => {
+      throw new Error('this test never resumes a session')
+    },
+  }
   return {
     routes,
     routeSpecs,
     live,
+    rootAgents,
     /** 把一条宿主事件推给桥订阅的回调（模拟 `ctx.on` 的派发）。 */
     emit(name, payload) {
       for (const fn of listeners.get(name) || []) {
@@ -73,6 +79,7 @@ function fakeContext(extraServices = {}) {
       }
     },
     ctx: {
+      root: { agents: rootAgents },
       agents: {
         get: id => live[id],
         list: () => Object.values(live),
@@ -1395,7 +1402,12 @@ test('binding a cold session resumes it first (the picker lists every visible se
 
   const fake = fakeContext()
   let resumed = null
-  fake.ctx.agents.resume = async payload => {
+  let pluginResumeCalls = 0
+  fake.ctx.agents.resume = async () => {
+    pluginResumeCalls += 1
+    throw new Error('cold sessions must be resumed through the host root context')
+  }
+  fake.rootAgents.resume = async payload => {
     resumed = payload
     const agent = {
       id: payload.resumeSessionId,
@@ -1419,6 +1431,7 @@ test('binding a cold session resumes it first (the picker lists every visible se
     })
     assert.equal(bound.status, 200, bound.text)
     assert.deepEqual(resumed, { resumeSessionId: 'cold-session' })
+    assert.equal(pluginResumeCalls, 0, 'resuming through plugin ctx would tie the agent lifetime to this plugin')
     const state = await call(fake.routes, '/api-wecom-bridge/state')
     assert.equal(state.body.rows.length, 1)
     assert.equal(state.body.rows[0].sessionId, 'cold-session')
@@ -1426,4 +1439,68 @@ test('binding a cold session resumes it first (the picker lists every visible se
   } finally {
     fake.dispose()
   }
+})
+
+test('plugin teardown leaves root-owned resumed agents alive; reload reuses the live agent', async () => {
+  const statePath = tempFile()
+  const platformFactory = () => ({
+    platform: 'wecom',
+    getStatus() { return 'online' },
+    start() { return Promise.resolve() },
+    stop() {},
+  })
+  const config = {
+    statePath,
+    platformFactory,
+    bindings: [{ id: 'b1', sessionId: 'cold-active', botId: 'bot-x' }],
+  }
+  const first = fakeContext()
+  let rootResumes = 0
+  let disposed = 0
+  let agent = null
+  first.rootAgents.resume = async payload => {
+    rootResumes += 1
+    agent = {
+      id: payload.resumeSessionId,
+      status: 'running',
+      session: { header: { title: '正在跑的会话' } },
+      injected: [],
+      followup(message) { this.injected.push(message) },
+    }
+    first.live[agent.id] = agent
+    return {
+      agent,
+      dispose: async () => { disposed += 1 },
+    }
+  }
+
+  await applyWecomBridge(first.ctx, config)
+  try {
+    assert.equal(rootResumes, 1)
+    assert.equal(agent.status, 'running')
+  } finally {
+    first.dispose()
+  }
+  assert.equal(disposed, 0, 'unloading the bridge must not dispose an agent owned by the host')
+  assert.equal(agent.status, 'running', 'another client’s live turn must survive bridge unload')
+
+  const second = fakeContext()
+  second.live[agent.id] = agent
+  let secondResumes = 0
+  second.rootAgents.resume = async () => {
+    secondResumes += 1
+    throw new Error('a live host-owned agent must be reused, not resumed')
+  }
+  await applyWecomBridge(second.ctx, config)
+  try {
+    assert.equal(secondResumes, 0)
+    const state = await call(second.routes, '/api-wecom-bridge/state')
+    assert.equal(state.body.rows.length, 1)
+    assert.equal(state.body.rows[0].sessionId, 'cold-active')
+    assert.equal(state.body.rows[0].sessionTitle, '正在跑的会话')
+  } finally {
+    second.dispose()
+  }
+  assert.equal(disposed, 0, 'reloading the bridge still must not dispose the host-owned agent')
+  assert.equal(agent.status, 'running')
 })

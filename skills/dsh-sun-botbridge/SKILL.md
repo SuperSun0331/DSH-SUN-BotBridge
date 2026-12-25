@@ -45,6 +45,7 @@ description: DeepSeek Harness 机器人桥（BotBridge）使用引导：给会�
 - 从仓库按 `assetId` 绑不受旧的「同平台一行」限制：同一个会话可绑多个资产。
 - mail 绑定行的 `chatName` 是资产名；**本轮邮件主题**看注入提示词里的「主题」。
 - 真连接状态以 `botState` 为准：IMAP 登录成功并建立基线后才变 `online`。
+- 桥通过宿主根 context resume 冷会话，这些 Agent 由宿主托管到宿主退出；插件热重载/卸载不得 dispose 它们（否则会打断 Web GUI 等其它客户端正在跑的回合）。桥自己注入的回合若恰逢重载会继续跑完，但旧 pending/回复通道已丢，不会回 IM / n8n。
 
 ## 相关文件（`plugins/dsh-sun-botbridge/`）
 
